@@ -52,6 +52,7 @@ import android.annotation.UserIdInt;
 import android.app.ActivityManager;
 import android.app.AppGlobals;
 import android.app.backup.BackupManager;
+import android.provider.SettingsSpoofBridge;
 import android.app.compat.CompatChanges;
 import android.app.job.JobInfo;
 import android.app.job.JobScheduler;
@@ -463,6 +464,20 @@ public class SettingsProvider extends ContentProvider {
     public Bundle call(String method, String name, Bundle args) {
         final @CanBeCURRENT @UserIdInt int requestingUserId = getRequestingUserId(args);
         final int callingDeviceId = getDeviceId();
+        if (name != null && method != null && method.startsWith("GET_")) {
+            final String appHideDb = switch (method) {
+                case Settings.CALL_METHOD_GET_GLOBAL -> SettingsSpoofBridge.DB_GLOBAL;
+                case Settings.CALL_METHOD_GET_SECURE -> SettingsSpoofBridge.DB_SECURE;
+                case Settings.CALL_METHOD_GET_SYSTEM -> SettingsSpoofBridge.DB_SYSTEM;
+                default -> null;
+            };
+            if (appHideDb != null) {
+                final String[] spoofOut = new String[1];
+                if (tryAppHideSetting(name, appHideDb, spoofOut)) {
+                    return buildAppHideCallBundle(spoofOut[0]);
+                }
+            }
+        }
         switch (method) {
             case Settings.CALL_METHOD_GET_CONFIG -> {
                 Setting setting = getConfigSetting(name);
@@ -645,6 +660,71 @@ public class SettingsProvider extends ContentProvider {
         }
     }
 
+    @Nullable
+    private String resolveAppHideSettingsCaller() {
+        final int callingUid = Binder.getCallingUid();
+        if (!UserHandle.isApp(callingUid)) {
+            return null;
+        }
+        final SettingsSpoofBridge.Provider bridge = SettingsSpoofBridge.getProvider();
+        if (bridge == null) {
+            return null;
+        }
+        final String callingPackage = getCallingPackage();
+        if (callingPackage != null && bridge.hasSettingsSpoof(callingPackage)) {
+            return callingPackage;
+        }
+        try {
+            final String[] packages = mPackageManager.getPackagesForUid(callingUid);
+            if (packages != null) {
+                for (String pkg : packages) {
+                    if (pkg != null && bridge.hasSettingsSpoof(pkg)) {
+                        return pkg;
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return null;
+    }
+
+    private boolean tryAppHideSetting(@NonNull String name, @NonNull String database,
+            @NonNull String[] outValue) {
+        final String caller = resolveAppHideSettingsCaller();
+        if (caller == null) {
+            return false;
+        }
+        final SettingsSpoofBridge.Provider bridge = SettingsSpoofBridge.getProvider();
+        return bridge != null && bridge.getSpoofedSetting(caller, name, database, outValue);
+    }
+
+    private static Bundle buildAppHideCallBundle(@Nullable String value) {
+        Bundle result = new Bundle();
+        result.putString(Settings.NameValueTable.VALUE, value);
+        result.putInt("_generation_index", -1);
+        return result;
+    }
+
+    private static MatrixCursor buildAppHideQueryCursor(String[] projection, String name,
+            @Nullable String value) {
+        if (value == null) {
+            return new MatrixCursor(projection, 0);
+        }
+        MatrixCursor cursor = new MatrixCursor(projection, 1);
+        final int columnCount = projection.length;
+        String[] row = new String[columnCount];
+        for (int i = 0; i < columnCount; i++) {
+            switch (projection[i]) {
+                case Settings.NameValueTable._ID -> row[i] = "0";
+                case Settings.NameValueTable.NAME -> row[i] = name;
+                case Settings.NameValueTable.VALUE -> row[i] = value;
+                case Settings.NameValueTable.IS_PRESERVED_IN_RESTORE -> row[i] = "false";
+            }
+        }
+        cursor.addRow(row);
+        return cursor;
+    }
+
     @Override
     public Cursor query(Uri uri, String[] projection, String where, String[] whereArgs,
             String order) {
@@ -658,6 +738,15 @@ public class SettingsProvider extends ContentProvider {
         // If a legacy table that is gone, done.
         if (REMOVED_LEGACY_TABLES.contains(args.table)) {
             return new MatrixCursor(normalizedProjection, 0);
+        }
+
+        if (args.name != null && (TABLE_GLOBAL.equals(args.table)
+                || TABLE_SECURE.equals(args.table)
+                || TABLE_SYSTEM.equals(args.table))) {
+            final String[] spoofOut = new String[1];
+            if (tryAppHideSetting(args.name, args.table, spoofOut)) {
+                return buildAppHideQueryCursor(normalizedProjection, args.name, spoofOut[0]);
+            }
         }
 
         final int callingDeviceId = getDeviceId();
@@ -1534,6 +1623,10 @@ public class SettingsProvider extends ContentProvider {
             Slog.v(LOG_TAG, "getAllGlobalSettings()");
         }
 
+        final String appHideCaller = resolveAppHideSettingsCaller();
+        final SettingsSpoofBridge.Provider appHideBridge =
+                appHideCaller != null ? SettingsSpoofBridge.getProvider() : null;
+        final String[] appHideOut = appHideBridge != null ? new String[1] : null;
         synchronized (mLock) {
             // Get the settings.
             // Note that global settings are applicable only for the default device, hence pass
@@ -1561,6 +1654,19 @@ public class SettingsProvider extends ContentProvider {
                 }
 
                 Setting setting = settingsState.getSettingLocked(name);
+                if (appHideBridge != null && appHideBridge.getSpoofedSetting(
+                        appHideCaller, name, SettingsSpoofBridge.DB_GLOBAL, appHideOut)) {
+                    if (appHideOut[0] != null) {
+                        appendSettingToCursor(result,
+                                setting != null && !setting.isNull()
+                                        ? String.valueOf(setting.getId()) : "0",
+                                name, appHideOut[0],
+                                setting != null && !setting.isNull()
+                                        ? String.valueOf(setting.isValuePreservedInRestore())
+                                        : "false");
+                    }
+                    continue;
+                }
                 if (setting == null || setting.isNull()) {
                     continue;
                 }
@@ -1725,6 +1831,10 @@ public class SettingsProvider extends ContentProvider {
                 Settings.Secure.ANDROID_ID);
         final PackageInfo ssaidCallingPkg = getCallingPackageInfo(ssaidUserId);
 
+        final String appHideCaller = resolveAppHideSettingsCaller();
+        final SettingsSpoofBridge.Provider appHideBridge =
+                appHideCaller != null ? SettingsSpoofBridge.getProvider() : null;
+        final String[] appHideOut = appHideBridge != null ? new String[1] : null;
         synchronized (mLock) {
             List<String> names = getSettingsNamesLocked(SETTINGS_TYPE_SECURE, callingUserId,
                     deviceId);
@@ -1763,6 +1873,19 @@ public class SettingsProvider extends ContentProvider {
                             deviceId, name);
                 }
 
+                if (appHideBridge != null && appHideBridge.getSpoofedSetting(
+                        appHideCaller, name, SettingsSpoofBridge.DB_SECURE, appHideOut)) {
+                    if (appHideOut[0] != null) {
+                        appendSettingToCursor(result,
+                                setting != null && !setting.isNull()
+                                        ? String.valueOf(setting.getId()) : "0",
+                                name, appHideOut[0],
+                                setting != null && !setting.isNull()
+                                        ? String.valueOf(setting.isValuePreservedInRestore())
+                                        : "false");
+                    }
+                    continue;
+                }
                 if (setting == null || setting.isNull()) {
                     continue;
                 }
@@ -2022,6 +2145,10 @@ public class SettingsProvider extends ContentProvider {
         // Resolve the userId on whose behalf the call is made.
         final int callingUserId = resolveCallingUserIdEnforcingPermissions(userId);
 
+        final String appHideCaller = resolveAppHideSettingsCaller();
+        final SettingsSpoofBridge.Provider appHideBridge =
+                appHideCaller != null ? SettingsSpoofBridge.getProvider() : null;
+        final String[] appHideOut = appHideBridge != null ? new String[1] : null;
         synchronized (mLock) {
             List<String> names = getSettingsNamesLocked(SETTINGS_TYPE_SYSTEM, callingUserId,
                     deviceId);
@@ -2045,6 +2172,19 @@ public class SettingsProvider extends ContentProvider {
 
                 Setting setting = mSettingsRegistry.getSettingLocked(
                         SETTINGS_TYPE_SYSTEM, owningUserId, deviceId, name);
+                if (appHideBridge != null && appHideBridge.getSpoofedSetting(
+                        appHideCaller, name, SettingsSpoofBridge.DB_SYSTEM, appHideOut)) {
+                    if (appHideOut[0] != null) {
+                        appendSettingToCursor(result,
+                                setting != null && !setting.isNull()
+                                        ? String.valueOf(setting.getId()) : "0",
+                                name, appHideOut[0],
+                                setting != null && !setting.isNull()
+                                        ? String.valueOf(setting.isValuePreservedInRestore())
+                                        : "false");
+                    }
+                    continue;
+                }
                 if (setting == null || setting.isNull()) {
                     continue;
                 }

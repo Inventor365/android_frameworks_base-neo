@@ -183,6 +183,7 @@ import com.android.server.Watchdog;
 import com.android.server.am.psc.ActiveUidsInternal;
 import com.android.server.am.psc.PlatformCompatCache;
 import com.android.server.am.psc.ProcessListInternal;
+import com.android.server.spoof.apphide.AppHidePolicyService;
 import com.android.server.am.psc.ProcessRecordInternal;
 import com.android.server.am.psc.ProcessStateController;
 import com.android.server.am.psc.UidRecordInternal;
@@ -2045,6 +2046,32 @@ public final class ProcessList extends ProcessListInternal
                 }
 
                 gids = computeGidsForProcess(mountExternal, uid, permGids, externalStorageAccess);
+                final AppHidePolicyService appHide = AppHidePolicyService.get();
+                if (appHide != null && gids != null && gids.length > 0) {
+                    final int[] hmaGids = appHide.getRestrictedZygoteGids(app.info.packageName);
+                    if (hmaGids != null && hmaGids.length > 0) {
+                        int kept = 0;
+                        for (int gid : gids) {
+                            boolean blocked = false;
+                            for (int rg : hmaGids) {
+                                if (gid == rg) { blocked = true; break; }
+                            }
+                            if (!blocked) kept++;
+                        }
+                        if (kept != gids.length) {
+                            int[] nextGids = new int[kept];
+                            int idx = 0;
+                            for (int gid : gids) {
+                                boolean blocked = false;
+                                for (int rg : hmaGids) {
+                                    if (gid == rg) { blocked = true; break; }
+                                }
+                                if (!blocked) nextGids[idx++] = gid;
+                            }
+                            gids = nextGids;
+                        }
+                    }
+                }
             }
             app.setMountMode(mountExternal);
             checkSlow(startUptime, "startProcess: building args");
@@ -2634,8 +2661,20 @@ public final class ProcessList extends ProcessListInternal
 
     private boolean needsStorageDataIsolation(StorageManagerInternal storageManagerInternal,
             ProcessRecord app) {
+        final AppHidePolicyService appHide = AppHidePolicyService.get();
+        final boolean altVoldIso = appHide != null && appHide.shouldForceAltVoldAppDataIsolation();
+        if (altVoldIso && app.info != null) {
+            final String pkg = app.info.packageName;
+            if (appHide.isVoldIsolationExcluded(pkg)) {
+                return false;
+            }
+            if (appHide.shouldSkipSystemAppDataIsolation() && appHide.isSystemPackage(pkg)) {
+                return false;
+            }
+        }
         final int mountMode = app.getMountMode();
-        return mVoldAppDataIsolationEnabled && UserHandle.isApp(app.uid)
+        return (mVoldAppDataIsolationEnabled || altVoldIso)
+                && UserHandle.isApp(app.uid)
                 && !storageManagerInternal.isExternalStorageService(app.uid)
                 // Special mounting mode doesn't need to have data isolation as they won't
                 // access /mnt/user anyway.
@@ -2664,11 +2703,20 @@ public final class ProcessList extends ProcessListInternal
             Map<String, Pair<String, Long>> pkgDataInfoMap;
             Map<String, Pair<String, Long>> allowlistedAppDataInfoMap;
             boolean bindMountAppStorageDirs = false;
-            boolean bindMountAppsData = mAppDataIsolationEnabled
-                    && (UserHandle.isApp(app.uid) || UserHandle.isIsolated(app.uid)
-                        || app.isSdkSandbox
-                        || (enablePccFrameworkSupport() && Process.isPrivateComputeCoreUid(uid)))
-                    && mPlatformCompat.isChangeEnabled(APP_DATA_DIRECTORY_ISOLATION, app.info);
+            final AppHidePolicyService appHide = AppHidePolicyService.get();
+            final boolean altAppDataIso =
+                    appHide != null && appHide.shouldForceAltAppDataIsolation();
+            final boolean forceMountData = appHide != null && app.info != null
+                    && appHide.shouldForceMountData(
+                            app.info.packageName, app.info.targetSdkVersion, isTopApp);
+            boolean bindMountAppsData = forceMountData
+                    || ((mAppDataIsolationEnabled || altAppDataIso)
+                            && (UserHandle.isApp(app.uid) || UserHandle.isIsolated(app.uid)
+                                || app.isSdkSandbox
+                                || (enablePccFrameworkSupport()
+                                        && Process.isPrivateComputeCoreUid(uid)))
+                            && mPlatformCompat.isChangeEnabled(
+                                    APP_DATA_DIRECTORY_ISOLATION, app.info));
 
             // Get all packages belongs to the same shared uid. sharedPackages is empty array
             // if it doesn't have shared uid.

@@ -59,13 +59,43 @@ public final class CertificateHacker {
     private static final String TAG = "CertificateHacker";
 
     private static final Map<String, String> sLeafAlgorithms = new ConcurrentHashMap<>();
+    private static final Map<VerifiedChainKey, Boolean> sVerifiedChains = new ConcurrentHashMap<>();
+    private static final int MAX_VERIFIED_CHAINS = 256;
+
+    private static final class VerifiedChainKey {
+        private final byte[] mLeafEncoded;
+        private final byte[] mIssuerEncoded;
+        private final int mHash;
+
+        VerifiedChainKey(byte[] leafEncoded, byte[] issuerEncoded) {
+            mLeafEncoded = leafEncoded;
+            mIssuerEncoded = issuerEncoded;
+            mHash = 31 * java.util.Arrays.hashCode(leafEncoded)
+                    + java.util.Arrays.hashCode(issuerEncoded);
+        }
+
+        @Override
+        public int hashCode() {
+            return mHash;
+        }
+
+        @Override
+        public boolean equals(Object o) {
+            if (this == o) return true;
+            if (!(o instanceof VerifiedChainKey)) return false;
+            VerifiedChainKey other = (VerifiedChainKey) o;
+            return mHash == other.mHash
+                    && java.util.Arrays.equals(mLeafEncoded, other.mLeafEncoded)
+                    && java.util.Arrays.equals(mIssuerEncoded, other.mIssuerEncoded);
+        }
+    }
 
     private CertificateHacker() {}
 
     public static void clearLeafAlgorithms() {
         sLeafAlgorithms.clear();
+        sVerifiedChains.clear();
     }
-
     public static Certificate[] hackCertificateChain(Certificate[] chain) {
         return hackCertificateChain(chain, null);
     }
@@ -85,7 +115,41 @@ public final class CertificateHacker {
                 return chain;
             }
 
-            X509CertificateHolder leafHolder = new X509CertificateHolder(leaf.getEncoded());
+            byte[] leafEncoded = leaf.getEncoded();
+            String algorithm = leaf.getPublicKey().getAlgorithm();
+            KeyBoxManager keyboxManager = TrickyStoreService.getInstance().getKeyBoxManager();
+            KeyBoxManager.KeyBox keybox = keyboxManager.getKeyboxForLeaf(algorithm);
+
+            if (keybox == null) {
+                Log.e(TAG, "No keybox for algorithm: " + algorithm);
+                return chain;
+            }
+
+            // Fast path before any BouncyCastle/ASN.1 parsing: a certificate already
+            // signed by the active keybox must not be re-signed (and cached verified
+            // leaf+issuer pairs avoid repeating ECDSA verification on every retrieval).
+            if (chain.length > 1 && chain[1] instanceof X509Certificate
+                    && keybox.certificates.get(0) instanceof X509Certificate) {
+                byte[] storedIssuerEncoded = keybox.getIssuerEncoded();
+                if (java.util.Arrays.equals(chain[1].getEncoded(), storedIssuerEncoded)) {
+                    VerifiedChainKey cacheKey = new VerifiedChainKey(leafEncoded, storedIssuerEncoded);
+                    if (sVerifiedChains.containsKey(cacheKey)) {
+                        return chain;
+                    }
+                    try {
+                        leaf.verify(((X509Certificate) keybox.certificates.get(0)).getPublicKey());
+                        if (sVerifiedChains.size() >= MAX_VERIFIED_CHAINS) {
+                            sVerifiedChains.clear();
+                        }
+                        sVerifiedChains.put(cacheKey, Boolean.TRUE);
+                        return chain;
+                    } catch (Exception ignored) {
+                        // Issuer appears to match but signature does not.
+                    }
+                }
+            }
+
+            X509CertificateHolder leafHolder = new X509CertificateHolder(leafEncoded);
             Extension extension = leafHolder.getExtension(CertificateGenerator.ATTESTATION_OID);
             ASN1Sequence sequence = ASN1Sequence.getInstance(extension.getExtnValue().getOctets());
             ASN1Encodable[] encodables = sequence.toArray();
@@ -115,31 +179,6 @@ public final class CertificateHacker {
                     // GMS-visible Build fields can't disagree.
                 } else {
                     vector.add(taggedObject);
-                }
-            }
-
-            String algorithm = leaf.getPublicKey().getAlgorithm();
-            KeyBoxManager keyboxManager = TrickyStoreService.getInstance().getKeyBoxManager();
-            KeyBoxManager.KeyBox keybox = keyboxManager.getKeyboxForLeaf(algorithm);
-
-            if (keybox == null) {
-                Log.e(TAG, "No keybox for algorithm: " + algorithm);
-                return chain;
-            }
-
-            // A certificate already signed by the active keybox should not be
-            // signed again on each retrieval. Re-signing ECDSA produces new
-            // bytes and makes getCertificate()/getCertificateChain() diverge.
-            if (chain.length > 1 && chain[1] instanceof X509Certificate
-                    && keybox.certificates.get(0) instanceof X509Certificate) {
-                X509Certificate storedIssuer = (X509Certificate) keybox.certificates.get(0);
-                if (java.util.Arrays.equals(chain[1].getEncoded(), storedIssuer.getEncoded())) {
-                    try {
-                        leaf.verify(storedIssuer.getPublicKey());
-                        return chain;
-                    } catch (Exception ignored) {
-                        // Issuer appears to match but signature does not.
-                    }
                 }
             }
             List<Certificate> certificates = new ArrayList<>(keybox.certificates);

@@ -63,6 +63,7 @@ public class KeyBoxManager {
         public final KeyPair keyPair;
         public final List<Certificate> certificates;
         private volatile X500Name mIssuerSubject;
+        private volatile byte[] mIssuerEncoded;
 
         public KeyBox(String algorithm, KeyPair keyPair, List<Certificate> certificates) {
             this.algorithm = algorithm;
@@ -83,6 +84,19 @@ public class KeyBoxManager {
                 }
             }
             return subject;
+        }
+
+        public byte[] getIssuerEncoded() throws CertificateEncodingException {
+            byte[] encoded = mIssuerEncoded;
+            if (encoded != null) return encoded;
+            synchronized (this) {
+                encoded = mIssuerEncoded;
+                if (encoded == null) {
+                    encoded = certificates.get(0).getEncoded();
+                    mIssuerEncoded = encoded;
+                }
+            }
+            return encoded;
         }
     }
 

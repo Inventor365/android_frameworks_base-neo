@@ -322,6 +322,26 @@ public abstract class AppsFilterBase implements AppsFilterSnapshot {
         return targetUid == Process.getAppUidForSdkSandboxUid(callingUid);
     }
 
+    private static boolean isTrustedFreeformCaller(@Nullable Object callingSetting) {
+        if (callingSetting instanceof PackageStateInternal) {
+            final PackageStateInternal ps = (PackageStateInternal) callingSetting;
+            return ps.isPrivileged()
+                    || "com.drdisagree.pixellauncherenhanced".equals(ps.getPackageName());
+        }
+        if (callingSetting instanceof SharedUserApi) {
+            final ArraySet<? extends PackageStateInternal> pkgs =
+                    ((SharedUserApi) callingSetting).getPackageStates();
+            for (int i = pkgs.size() - 1; i >= 0; i--) {
+                final PackageStateInternal ps = pkgs.valueAt(i);
+                if (ps.isPrivileged()
+                        || "com.drdisagree.pixellauncherenhanced".equals(ps.getPackageName())) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
     /**
      * See
      * {@link AppsFilterSnapshot#shouldFilterApplication(PackageDataSnapshot, int, Object,
@@ -335,6 +355,11 @@ public abstract class AppsFilterBase implements AppsFilterSnapshot {
         }
         try {
             int callingAppId = UserHandle.getAppId(callingUid);
+            if (callingAppId >= Process.FIRST_APPLICATION_UID
+                    && targetPkgSetting.getPackageName().startsWith("com.libremobileos.")
+                    && !isTrustedFreeformCaller(callingSetting)) {
+                return true;
+            }
             if (callingAppId < Process.FIRST_APPLICATION_UID
                     || targetPkgSetting.getAppId() < Process.FIRST_APPLICATION_UID
                     || callingAppId == targetPkgSetting.getAppId()) {

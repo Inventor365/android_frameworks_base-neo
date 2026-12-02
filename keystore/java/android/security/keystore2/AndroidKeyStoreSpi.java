@@ -125,6 +125,27 @@ public class AndroidKeyStoreSpi extends KeyStoreSpi {
     private static final String ED25519_OID = "1.3.101.112";
 
     private static final ThreadLocal<Boolean> sInHack = ThreadLocal.withInitial(() -> Boolean.FALSE);
+    private static volatile String[] sCachedMyPackages;
+
+    private static String[] getMyPackages(int callingUid) {
+        String[] cached = sCachedMyPackages;
+        if (cached != null) {
+            return cached;
+        }
+        try {
+            android.content.pm.IPackageManager pm = android.app.ActivityThread.getPackageManager();
+            if (pm == null) {
+                return null;
+            }
+            String[] packages = pm.getPackagesForUid(callingUid);
+            if (packages != null && packages.length > 0) {
+                sCachedMyPackages = packages;
+            }
+            return packages;
+        } catch (Exception e) {
+            return null;
+        }
+    }
 
     @Override
     public Key engineGetKey(String alias, char[] password) throws NoSuchAlgorithmException,
@@ -307,12 +328,10 @@ public class AndroidKeyStoreSpi extends KeyStoreSpi {
             // The SPI executes inside the requesting app process. Binder's
             // calling UID can refer to an unrelated nested Binder transaction.
             int callingUid = android.os.Process.myUid();
-            if (android.app.ActivityThread.getPackageManager() == null) {
+            String[] packages = getMyPackages(callingUid);
+            if (packages == null) {
                 return chain;
             }
-            String[] packages = android.app.ActivityThread.getPackageManager()
-                    .getPackagesForUid(callingUid);
-
             if (service.needHack(callingUid, packages)) {
                 Certificate[] hackedChain = CertificateHacker.hackCertificateChain(chain, packages);
                 if (hackedChain != null) {

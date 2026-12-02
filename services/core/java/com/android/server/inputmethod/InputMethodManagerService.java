@@ -190,6 +190,8 @@ import com.android.server.inputmethod.InputMethodSubtypeSwitchingController.ImeS
 import com.android.server.pm.UserManagerInternal;
 import com.android.server.statusbar.StatusBarManagerInternal;
 import com.android.server.utils.PriorityDump;
+import com.android.server.spoof.apphide.AppHideConstants;
+import com.android.server.spoof.apphide.AppHidePolicyService;
 import com.android.server.wm.WindowManagerInternal;
 
 import java.io.FileDescriptor;
@@ -1739,6 +1741,33 @@ public final class InputMethodManagerService implements IInputMethodManagerImpl.
                 });
     }
 
+    private InputMethodInfo buildSpoofedInputMethodInfo(@NonNull AppHidePolicyService appHide,
+            @NonNull String caller, @NonNull InputMethodSettings settings) {
+        final ComponentName comp = appHide.getFakeInputMethodComponent(caller);
+        for (InputMethodInfo imi : settings.getMethodList()) {
+            if (comp.getPackageName().equals(imi.getPackageName())) {
+                return imi;
+            }
+        }
+        try {
+            final PackageManager pm = mContext.getPackageManager();
+            final ApplicationInfo ai = pm.getApplicationInfo(comp.getPackageName(), 0);
+            return new InputMethodInfo(
+                    comp.getPackageName(), comp.getClassName(), ai.loadLabel(pm), null);
+        } catch (Throwable ignored) {
+        }
+        for (InputMethodInfo imi : settings.getMethodList()) {
+            if (AppHideConstants.GBOARD_PACKAGE_NAME.equals(imi.getPackageName())) {
+                return imi;
+            }
+        }
+        return new InputMethodInfo(
+                AppHideConstants.GBOARD_PACKAGE_NAME,
+                AppHideConstants.GBOARD_CLASS_NAME,
+                "Gboard",
+                null);
+    }
+
     @BinderThread
     @Nullable
     @Override
@@ -1752,7 +1781,17 @@ public final class InputMethodManagerService implements IInputMethodManagerImpl.
         synchronized (ImfLock.class) {
             selectedImeId = bindingController.getSelectedImeId();
         }
-        return InputMethodSettingsRepository.get(userId).getMethodMap().get(selectedImeId);
+        final InputMethodSettings settings = InputMethodSettingsRepository.get(userId);
+        final int callingUid = Binder.getCallingUid();
+        final AppHidePolicyService appHide = AppHidePolicyService.get();
+        if (appHide != null) {
+            final String spoofCaller = appHide.getInputMethodSpoofedCaller(callingUid);
+            if (spoofCaller != null) {
+                appHide.recordSettingsFilter(spoofCaller);
+                return buildSpoofedInputMethodInfo(appHide, spoofCaller, settings);
+            }
+        }
+        return settings.getMethodMap().get(selectedImeId);
     }
 
     @BinderThread
@@ -1847,12 +1886,42 @@ public final class InputMethodManagerService implements IInputMethodManagerImpl.
         // filter caller's access to input methods
         methodList.removeIf(imi ->
                 !canCallerAccessInputMethod(imi.getPackageName(), callingUid, userId, settings));
+        final AppHidePolicyService appHide = AppHidePolicyService.get();
+        if (appHide != null) {
+            final String spoofCaller = appHide.getInputMethodSpoofedCaller(callingUid);
+            if (spoofCaller != null) {
+                methodList.removeIf(imi -> appHide.shouldHide(spoofCaller, imi.getPackageName()));
+                final InputMethodInfo fakeImi =
+                        buildSpoofedInputMethodInfo(appHide, spoofCaller, settings);
+                boolean hasFake = false;
+                for (int i = 0; i < methodList.size(); i++) {
+                    if (fakeImi.getPackageName().equals(methodList.get(i).getPackageName())) {
+                        hasFake = true;
+                        break;
+                    }
+                }
+                if (!hasFake) {
+                    methodList.add(fakeImi);
+                    methodList.sort((a, b) -> a.getPackageName().compareTo(b.getPackageName()));
+                }
+                appHide.recordSettingsFilter(spoofCaller);
+            }
+        }
         return methodList;
     }
 
     List<InputMethodInfo> getEnabledInputMethodListInternal(@UserIdInt int userId,
             int callingUid) {
         final InputMethodSettings settings = InputMethodSettingsRepository.get(userId);
+        final AppHidePolicyService appHide = AppHidePolicyService.get();
+        if (appHide != null) {
+            final String spoofCaller = appHide.getInputMethodSpoofedCaller(callingUid);
+            if (spoofCaller != null) {
+                appHide.recordSettingsFilter(spoofCaller);
+                return Collections.singletonList(
+                        buildSpoofedInputMethodInfo(appHide, spoofCaller, settings));
+            }
+        }
         final ArrayList<InputMethodInfo> methodList = settings.getEnabledInputMethodList();
         // filter caller's access to input methods
         methodList.removeIf(imi ->
@@ -1891,6 +1960,14 @@ public final class InputMethodManagerService implements IInputMethodManagerImpl.
 
     private List<InputMethodSubtype> getEnabledInputMethodSubtypeListInternal(String imiId,
             boolean allowsImplicitlyEnabledSubtypes, @UserIdInt int userId, int callingUid) {
+        final AppHidePolicyService appHide = AppHidePolicyService.get();
+        if (appHide != null) {
+            final String spoofCaller = appHide.getInputMethodSpoofedCaller(callingUid);
+            if (spoofCaller != null) {
+                appHide.recordSettingsFilter(spoofCaller);
+                return Collections.emptyList();
+            }
+        }
         final InputMethodSettings settings = InputMethodSettingsRepository.get(userId);
         final InputMethodInfo imi = settings.getMethodMap().get(imiId);
         if (imi == null) {
@@ -4624,6 +4701,14 @@ public final class InputMethodManagerService implements IInputMethodManagerImpl.
             mContext.enforceCallingOrSelfPermission(
                     Manifest.permission.INTERACT_ACROSS_USERS_FULL, null);
         }
+        final AppHidePolicyService appHide = AppHidePolicyService.get();
+        if (appHide != null) {
+            final String spoofCaller = appHide.getInputMethodSpoofedCaller(Binder.getCallingUid());
+            if (spoofCaller != null) {
+                appHide.recordSettingsFilter(spoofCaller);
+                return null;
+            }
+        }
         synchronized (ImfLock.class) {
             return InputMethodSettingsRepository.get(userId).getLastInputMethodSubtype();
         }
@@ -5904,6 +5989,14 @@ public final class InputMethodManagerService implements IInputMethodManagerImpl.
         if (UserHandle.getCallingUserId() != userId) {
             mContext.enforceCallingOrSelfPermission(
                     Manifest.permission.INTERACT_ACROSS_USERS_FULL, null);
+        }
+        final AppHidePolicyService appHide = AppHidePolicyService.get();
+        if (appHide != null) {
+            final String spoofCaller = appHide.getInputMethodSpoofedCaller(Binder.getCallingUid());
+            if (spoofCaller != null) {
+                appHide.recordSettingsFilter(spoofCaller);
+                return null;
+            }
         }
         synchronized (ImfLock.class) {
             final var bindingController = getInputMethodBindingController(userId);

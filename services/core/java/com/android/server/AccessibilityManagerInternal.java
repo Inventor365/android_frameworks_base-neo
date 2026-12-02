@@ -97,6 +97,10 @@ public abstract class AccessibilityManagerInternal {
     public abstract AccessibilityFeatureRestrictedCounts getA11yFeatureRestrictedCounts(
             @UserIdInt int userId);
 
+    /** Notify clients belonging to {@code packageName} that accessibility spoofing changed. */
+    public abstract void onAccessibilitySettingsSpoofChanged(
+            String packageName, @UserIdInt int userId);
+
     private static final AccessibilityManagerInternal NOP = new AccessibilityManagerInternal() {
         @Override
         public void setImeSessionEnabled(SparseArray<IAccessibilityInputMethodSession> sessions,
@@ -138,6 +142,10 @@ public abstract class AccessibilityManagerInternal {
         @Override
         public AccessibilityFeatureRestrictedCounts getA11yFeatureRestrictedCounts(int userId) {
             return new AccessibilityFeatureRestrictedCounts(0, 0);
+        }
+
+        @Override
+        public void onAccessibilitySettingsSpoofChanged(String packageName, int userId) {
         }
     };
 

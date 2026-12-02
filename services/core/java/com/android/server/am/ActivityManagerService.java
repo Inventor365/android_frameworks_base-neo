@@ -533,6 +533,7 @@ import com.android.server.am.psc.ProcessRecordInternal;
 import com.android.server.am.psc.ProcessStateController;
 import com.android.server.am.psc.UidRecordInternal;
 import com.android.server.appop.AppOpsService;
+import com.android.server.spoof.apphide.AppHidePolicyService;
 import com.android.server.compat.PlatformCompat;
 import com.android.server.contentcapture.ContentCaptureManagerInternal;
 import com.android.server.crashrecovery.CrashRecoveryHelper;
@@ -3299,6 +3300,9 @@ public class ActivityManagerService extends IActivityManager.Stub
         }
     }
 
+    private static final ThreadLocal<Boolean> sInRemoteTransact =
+            ThreadLocal.withInitial(() -> Boolean.FALSE);
+
     @Override
     public boolean onTransact(int code, Parcel data, Parcel reply, int flags)
             throws RemoteException {
@@ -3333,6 +3337,8 @@ public class ActivityManagerService extends IActivityManager.Stub
                 data2.recycle();
             }
         }
+        final boolean prevRemote = sInRemoteTransact.get();
+        sInRemoteTransact.set(Boolean.TRUE);
         try {
             return super.onTransact(code, data, reply, flags);
         } catch (RuntimeException e) {
@@ -3347,6 +3353,8 @@ public class ActivityManagerService extends IActivityManager.Stub
                         + " TRANS:" + code, e);
             }
             throw e;
+        } finally {
+            sInRemoteTransact.set(prevRemote);
         }
     }
 
@@ -7099,6 +7107,11 @@ public class ActivityManagerService extends IActivityManager.Stub
     public int checkPermissionForDevice(@PermissionName String permission, int pid, int uid,
             int deviceId) {
         if (permission == null) {
+            return PackageManager.PERMISSION_DENIED;
+        }
+        if (sInRemoteTransact.get() && mPackageManagerInt != null
+                && com.android.server.pm.AppsFilterBase.shouldHideUidPermissions(
+                        mPackageManagerInt.snapshot(), Binder.getCallingUid(), uid)) {
             return PackageManager.PERMISSION_DENIED;
         }
         return checkComponentPermission(permission, pid, uid, deviceId, -1, true);
@@ -21509,6 +21522,91 @@ public class ActivityManagerService extends IActivityManager.Stub
         } finally {
             Binder.restoreCallingIdentity(token);
         }
+    }
+
+    private void enforceAppHidePermission() {
+        mContext.enforceCallingOrSelfPermission(android.Manifest.permission.WRITE_SECURE_SETTINGS,
+                "AppHide management requires WRITE_SECURE_SETTINGS");
+        if (UserHandle.getUserId(Binder.getCallingUid()) != UserHandle.USER_SYSTEM) {
+            throw new SecurityException("AppHide is managed by the system user");
+        }
+    }
+
+    @Override
+    public ParcelFileDescriptor readAppHideConfigFd() {
+        enforceAppHidePermission();
+        final AppHidePolicyService svc = AppHidePolicyService.get();
+        if (svc == null) return null;
+        final long token = Binder.clearCallingIdentity();
+        try {
+            return svc.readConfigFd();
+        } catch (IOException e) {
+            Slog.e(TAG, "Failed to stream AppHide config", e);
+            return null;
+        } finally {
+            Binder.restoreCallingIdentity(token);
+        }
+    }
+
+    @Override
+    public boolean writeAppHideConfigFd(ParcelFileDescriptor fd) {
+        enforceAppHidePermission();
+        final AppHidePolicyService svc = AppHidePolicyService.get();
+        if (svc == null || fd == null) return false;
+        final long token = Binder.clearCallingIdentity();
+        try {
+            return svc.writeConfigFd(fd);
+        } finally {
+            Binder.restoreCallingIdentity(token);
+        }
+    }
+
+    @Override
+    public String getAppHideFilterStats() {
+        enforceAppHidePermission();
+        final AppHidePolicyService svc = AppHidePolicyService.get();
+        return svc != null ? svc.getFilterStatsJson() : "{}";
+    }
+
+    @Override
+    public void clearAppHideFilterStats() {
+        enforceAppHidePermission();
+        final AppHidePolicyService svc = AppHidePolicyService.get();
+        if (svc == null) return;
+        final long token = Binder.clearCallingIdentity();
+        try {
+            svc.clearFilterStats();
+        } finally {
+            Binder.restoreCallingIdentity(token);
+        }
+    }
+
+    @Override
+    public List<String> getAppHidePresetPackages(String presetName) {
+        enforceAppHidePermission();
+        final AppHidePolicyService svc = AppHidePolicyService.get();
+        if (svc == null || presetName == null) return Collections.emptyList();
+        return svc.getPresetPackages(presetName);
+    }
+
+    @Override
+    public void reloadAppHidePresets() {
+        enforceAppHidePermission();
+        final AppHidePolicyService svc = AppHidePolicyService.get();
+        if (svc == null) return;
+        final long token = Binder.clearCallingIdentity();
+        try {
+            svc.reloadPresetsFromScratch();
+        } finally {
+            Binder.restoreCallingIdentity(token);
+        }
+    }
+
+    @Override
+    public Bundle getAppHideStatus() {
+        enforceAppHidePermission();
+        final AppHidePolicyService svc = AppHidePolicyService.get();
+        return svc != null ? svc.getStatusBundle() : new Bundle();
     }
 
     private AxSpoofManagerInternal getAxSpoofManager() {

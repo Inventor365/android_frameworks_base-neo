@@ -224,6 +224,7 @@ import com.android.server.policy.WindowManagerPolicy;
 import com.android.server.statusbar.StatusBarManagerInternal;
 import com.android.server.utils.Slogf;
 import com.android.server.wm.ActivityTaskManagerInternal;
+import com.android.server.spoof.apphide.AppHidePolicyService;
 import com.android.server.wm.WindowManagerInternal;
 import com.android.settingslib.RestrictedLockUtils;
 
@@ -534,6 +535,11 @@ public class AccessibilityManagerService extends IAccessibilityManager.Stub
         @Override
         public AccessibilityFeatureRestrictedCounts getA11yFeatureRestrictedCounts(int userId) {
             return mService.getA11yFeatureRestrictedCounts(userId);
+        }
+
+        @Override
+        public void onAccessibilitySettingsSpoofChanged(String packageName, int userId) {
+            mService.onAccessibilitySettingsSpoofChanged(packageName, userId);
         }
     }
 
@@ -1534,6 +1540,12 @@ public class AccessibilityManagerService extends IAccessibilityManager.Stub
             final int resolvedUserId = mSecurityPolicy
                     .resolveCallingUserIdEnforcingPermissionsLocked(userId);
 
+            final int callingUid = Binder.getCallingUid();
+            final AppHidePolicyService appHide = AppHidePolicyService.get();
+            if (appHide != null && appHide.isAccessibilitySpoofed(callingUid)) {
+                return IntPair.of(0, 0);
+            }
+
             AccessibilityUserState userState = getUserStateLocked(resolvedUserId);
             // Support a process moving from the default device to a single virtual
             // device.
@@ -1579,7 +1591,7 @@ public class AccessibilityManagerService extends IAccessibilityManager.Stub
                             + Binder.getCallingPid());
                 }
             }
-            return IntPair.of(state, client.mLastSentRelevantEventTypes);
+            return IntPair.of(client.getState(state), client.mLastSentRelevantEventTypes);
         }
     }
 
@@ -1787,6 +1799,9 @@ public class AccessibilityManagerService extends IAccessibilityManager.Stub
         final int resolvedUserId;
         final List<AccessibilityServiceInfo> serviceInfos;
         synchronized (mLock) {
+            if (isAccessibilitySpoofed(Binder.getCallingUid())) {
+                return new ParceledListSlice<>(Collections.emptyList());
+            }
             final int deviceId = mProxyManager.getFirstDeviceIdForUidLocked(
                     Binder.getCallingUid());
             if (mProxyManager.isProxyedDeviceId(deviceId)) {
@@ -1830,6 +1845,9 @@ public class AccessibilityManagerService extends IAccessibilityManager.Stub
         }
 
         synchronized (mLock) {
+            if (isAccessibilitySpoofed(Binder.getCallingUid())) {
+                return Collections.emptyList();
+            }
             final int deviceId = mProxyManager.getFirstDeviceIdForUidLocked(
                     Binder.getCallingUid());
             if (mProxyManager.isProxyedDeviceId(deviceId)) {
@@ -1860,6 +1878,48 @@ public class AccessibilityManagerService extends IAccessibilityManager.Stub
             }
             return result;
         }
+    }
+
+    private boolean isAccessibilitySpoofed(int uid) {
+        final AppHidePolicyService appHide = AppHidePolicyService.get();
+        return appHide != null && appHide.isAccessibilitySpoofed(uid);
+    }
+
+    private void onAccessibilitySettingsSpoofChanged(String packageName, int userId) {
+        if (TextUtils.isEmpty(packageName) || userId < 0) {
+            return;
+        }
+        mMainHandler.post(() -> {
+            final int uid;
+            try {
+                uid = mPackageManager.getPackageUidAsUser(packageName, userId);
+            } catch (PackageManager.NameNotFoundException e) {
+                return;
+            }
+            synchronized (mLock) {
+                final int parentId = mSecurityPolicy.resolveProfileParentLocked(userId);
+                final AccessibilityUserState userState = mUserStates.get(parentId);
+                if (userState == null) {
+                    return;
+                }
+                broadcastToClients(userState, ignoreRemoteException(client -> {
+                    if (client.mUid != uid) {
+                        return;
+                    }
+                    final boolean proxied = mProxyManager.isProxyedDeviceId(client.mDeviceId);
+                    final int state = proxied ? mProxyManager.getStateLocked(client.mDeviceId)
+                            : (parentId == mCurrentUserId ? getClientStateLocked(userState) : 0);
+                    client.mLastSentRelevantEventTypes = proxied
+                            ? mProxyManager.computeRelevantEventTypesLocked(client)
+                            : computeRelevantEventTypesLocked(userState, client);
+                    client.mCallback.setRelevantEventTypes(client.mLastSentRelevantEventTypes);
+                    client.mCallback.setState(client.getState(state));
+                    client.mCallback.notifyServicesStateChanged(proxied
+                            ? mProxyManager.getRecommendedTimeoutMillisLocked(client.mDeviceId)
+                            : getRecommendedTimeoutMillisLocked(userState));
+                }));
+            }
+        });
     }
 
     @Override
@@ -3135,6 +3195,9 @@ public class AccessibilityManagerService extends IAccessibilityManager.Stub
     }
 
     private int computeRelevantEventTypesLocked(AccessibilityUserState userState, Client client) {
+        if (client.isAccessibilitySpoofed()) {
+            return 0;
+        }
         int relevantEventTypes = 0;
 
         int serviceCount = userState.mBoundServices.size();
@@ -3527,7 +3590,7 @@ public class AccessibilityManagerService extends IAccessibilityManager.Stub
                 client -> {
                     Client managerClient = ((Client) client);
                     if (!mProxyManager.isProxyedDeviceId(managerClient.mDeviceId)) {
-                        managerClient.mCallback.setState(clientState);
+                        managerClient.mCallback.setState(managerClient.getState(clientState));
                     }
                 }));
     }
@@ -6231,6 +6294,20 @@ public class AccessibilityManagerService extends IAccessibilityManager.Stub
         int mLastSentRelevantEventTypes;
         int mUid;
         int mDeviceId = DEVICE_ID_DEFAULT;
+
+        boolean isAccessibilitySpoofed() {
+            return AccessibilityManagerService.this.isAccessibilitySpoofed(mUid);
+        }
+
+        int getState(int state) {
+            if (!isAccessibilitySpoofed()) {
+                return state;
+            }
+            return state & ~(AccessibilityManager.STATE_FLAG_ACCESSIBILITY_ENABLED
+                    | AccessibilityManager.STATE_FLAG_TOUCH_EXPLORATION_ENABLED
+                    | AccessibilityManager.STATE_FLAG_DISPATCH_DOUBLE_TAP
+                    | AccessibilityManager.STATE_FLAG_REQUEST_MULTI_FINGER_GESTURES);
+        }
 
         private Client(IAccessibilityManagerClient callback, int clientUid,
                 AccessibilityUserState userState, int deviceId) {

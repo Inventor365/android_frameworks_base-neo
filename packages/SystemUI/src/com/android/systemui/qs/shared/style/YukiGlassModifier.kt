@@ -9,6 +9,7 @@ import android.graphics.Color
 import android.view.View
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -29,6 +30,10 @@ val LocalYukiGlassSnapshot = compositionLocalOf { YukiGlassSnapshot() }
 
 val LocalYukiShadeBlurRadiusPx = compositionLocalOf { 0 }
 
+val LocalYukiGlassVisible = compositionLocalOf { true }
+
+val LocalYukiGlassAlpha = compositionLocalOf<() -> Float> { { 1f } }
+
 @Composable
 fun rememberYukiGlassSnapshot(context: android.content.Context): YukiGlassSnapshot {
     val controller = remember(context) { YukiGlassController.get(context) }
@@ -46,6 +51,7 @@ fun Modifier.yukiGlassSurface(
     material: Int,
     blurRadiusPx: Int,
     enabled: Boolean,
+    alphaProvider: () -> Float = { 1f },
 ): Modifier = composed {
     if (!enabled || blurRadiusPx <= 0) {
         return@composed this
@@ -65,6 +71,9 @@ fun Modifier.yukiGlassSurface(
         return@composed this
     }
 
+    val isGlassVisible = LocalYukiGlassVisible.current
+    val panelAlphaProvider = LocalYukiGlassAlpha.current
+
     DisposableEffect(drawable) {
         onDispose {
             drawable.setBlurRadius(0)
@@ -73,10 +82,24 @@ fun Modifier.yukiGlassSurface(
         }
     }
 
+    SideEffect {
+        if (!isGlassVisible) {
+            drawable.setAlpha(0)
+            drawable.setVisible(false, false)
+        }
+    }
+
     this.drawBehind {
         val w = size.width.roundToInt()
         val h = size.height.roundToInt()
-        if (w <= 0 || h <= 0) {
+        val effectiveAlpha =
+            if (isGlassVisible) {
+                (panelAlphaProvider() * alphaProvider()).coerceIn(0f, 1f)
+            } else {
+                0f
+            }
+        if (w <= 0 || h <= 0 || effectiveAlpha <= 0.01f) {
+            drawable.setAlpha(0)
             drawable.setVisible(false, false)
             return@drawBehind
         }
@@ -107,7 +130,7 @@ fun Modifier.yukiGlassSurface(
 
         drawable.setMaterial(material)
         drawable.setBlurRadius(blurRadiusPx)
-        drawable.setAlpha(255)
+        drawable.setAlpha((effectiveAlpha * 255f).roundToInt())
         drawable.setVisible(true, false)
         drawable.setBounds(0, 0, w, h)
         drawable.draw(drawContext.canvas.nativeCanvas)

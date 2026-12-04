@@ -286,11 +286,36 @@ constructor(
             } else {
                 (baseShadeBlurPx * yukiGlass.intensityScale).fastRoundToInt()
             }
+        val isGlassVisible = viewModel.isQsVisibleAndAnyShadeExpanded && !viewModel.showingMirror
+        val glassAlpha: () -> Float =
+            remember(viewModel) {
+                {
+                    if (!viewModel.isQsVisibleAndAnyShadeExpanded || viewModel.showingMirror) {
+                        0f
+                    } else {
+                        val expansionAlpha =
+                            if (viewModel.isTransitioningToFullShade) {
+                                com.android.systemui.animation.ShadeInterpolation.getContentAlpha(
+                                    viewModel.lockscreenToShadeProgress
+                                )
+                            } else if (viewModel.isKeyguardState) {
+                                1f
+                            } else {
+                                com.android.systemui.animation.ShadeInterpolation.getContentAlpha(
+                                    viewModel.panelExpansionFraction
+                                )
+                            }
+                        (viewModel.viewAlpha * expansionAlpha).coerceIn(0f, 1f)
+                    }
+                }
+            }
         PlatformTheme(isDarkTheme = if (notificationShadeBlur()) isSystemInDarkTheme() else true) {
             CompositionLocalProvider(
                 com.android.systemui.qs.shared.style.LocalYukiGlassSnapshot provides yukiGlass,
                 com.android.systemui.qs.shared.style.LocalYukiShadeBlurRadiusPx provides
                     effectiveShadeBlurPx,
+                com.android.systemui.qs.shared.style.LocalYukiGlassVisible provides isGlassVisible,
+                com.android.systemui.qs.shared.style.LocalYukiGlassAlpha provides glassAlpha,
             ) {
                 ProvideShortcutHelperIndication(interactionsConfig = interactionsConfig()) {
                     Box(
@@ -1292,6 +1317,12 @@ private class FrameLayoutTouchPassthrough(
         }
         if (!currentClippingPath.isEmpty) {
             canvas.translate(0f, -translationY)
+            if (clipParams.leftInset == 0 && clipParams.rightInset == 0
+                && clipParams.bottom >= height && clipParams.top >= 0) {
+                // Also bound the canvas clip rect so BackgroundBlurDrawable (which reads
+                // canvas.getClipBounds()) trims glass tiles tucked behind the notification scrim.
+                canvas.clipRect(0, 0, width, clipParams.top + clipParams.radius)
+            }
             canvas.clipOutPath(currentClippingPath)
             canvas.translate(0f, translationY)
         }

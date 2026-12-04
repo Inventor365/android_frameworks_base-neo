@@ -139,7 +139,9 @@ public class NotificationBackgroundView extends View implements Dumpable,
             Drawable blurBackground = mBackgroundBlurDrawable != null
                     && mBackgroundBlurDrawable.getAlpha() > 0
                     ? mBackgroundBlurDrawable : null;
-
+            if (mBackgroundBlurDrawable != null) {
+                mBackgroundBlurDrawable.setVisible(blurBackground != null, false);
+            }
             if (!NotificationAddXOnHoverToDismiss.isEnabled()) {
                 draw(canvas, blurBackground);
                 draw(canvas, mBackground);
@@ -165,6 +167,8 @@ public class NotificationBackgroundView extends View implements Dumpable,
             }
 
             canvas.restore();
+        } else if (mBackgroundBlurDrawable != null) {
+            mBackgroundBlurDrawable.setVisible(false, false);
         }
     }
 
@@ -444,6 +448,9 @@ public class NotificationBackgroundView extends View implements Dumpable,
     protected void onDetachedFromWindow() {
         com.android.systemui.statusbar.YukiGlassController.get(getContext())
                 .removeListener(mYukiGlassListener);
+        if (mBackgroundBlurDrawable != null) {
+            mBackgroundBlurDrawable.setVisible(false, false);
+        }
         super.onDetachedFromWindow();
     }
 
@@ -574,7 +581,9 @@ public class NotificationBackgroundView extends View implements Dumpable,
 
     private void updateBlurDrawableAlpha() {
         if (mBackgroundBlurDrawable != null) {
-            mBackgroundBlurDrawable.setAlpha(Math.round(mDrawableAlpha * mBlurRegionAlpha));
+            final int blurAlpha = Math.round(mDrawableAlpha * mBlurRegionAlpha);
+            mBackgroundBlurDrawable.setAlpha(blurAlpha);
+            mBackgroundBlurDrawable.setVisible(blurAlpha > 0, false);
             invalidate();
         }
     }

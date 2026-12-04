@@ -273,6 +273,9 @@ fun ContentScope.Tile(
                             material = tileMaterial,
                             blurRadiusPx = yukiBlurPx,
                             enabled = useTileGlass,
+                            alphaProvider = {
+                                ((squishiness() - 0.35f) / 0.45f).coerceIn(0f, 1f)
+                            },
                         )
                         .borderOnFocus(
                             color = MaterialTheme.colorScheme.secondary,

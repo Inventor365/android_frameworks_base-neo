@@ -836,7 +836,10 @@ public final class PlayIntegritySpoofService {
      * {@link #isConfigLoaded()} as well.
      */
     public boolean isSpoofBuildEnabled() {
-        if (!isTargetProcess(ActivityThread.currentProcessName())) {
+        // Only DroidGuard receives Build.BRAND/DEVICE/PRODUCT/MANUFACTURER/MODEL
+        // spoofing; com.android.vending keeps the real device Build fields, so
+        // overriding attestation IDs inside Vending would contradict its Build.*.
+        if (!DROIDGUARD_PACKAGE.equals(ActivityThread.currentProcessName())) {
             return false;
         }
         ensureLoaded();

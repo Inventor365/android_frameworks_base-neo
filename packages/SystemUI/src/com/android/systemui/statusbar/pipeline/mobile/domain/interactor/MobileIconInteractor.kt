@@ -567,20 +567,7 @@ class MobileIconInteractorImpl(
 
     private fun getLookupKey(resolvedNetworkType: ResolvedNetworkType,
                              customizationInfo: MobileIconCustomizationMode): String {
-        return if (isNsa(resolvedNetworkType.networkType)) {
-            if (customizationInfo.originNetworkType  == TelephonyManager.NETWORK_TYPE_UNKNOWN) {
-                MobileMappings.toIconKey(customizationInfo.voiceNetworkType)
-            }else {
-                MobileMappings.toIconKey(customizationInfo.originNetworkType)
-            }
-        }else {
-            resolvedNetworkType.lookupKey
-        }
-    }
-
-    private fun isNsa(networkType: Int): Boolean {
-        return networkType == TelephonyDisplayInfo.OVERRIDE_NETWORK_TYPE_NR_NSA_MMWAVE
-                || networkType == TelephonyDisplayInfo.OVERRIDE_NETWORK_TYPE_NR_NSA
+        return resolvedNetworkType.lookupKey
     }
 
     override val isEmergencyOnly: StateFlow<Boolean> = connectionRepository.isEmergencyOnly

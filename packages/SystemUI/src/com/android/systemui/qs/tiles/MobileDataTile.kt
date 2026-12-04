@@ -134,9 +134,6 @@ constructor(
         }
     }
 
-    override fun getDetailsViewModel(): TileDetailsViewModel {
-        return internetDetailsViewModelFactory.create()
-    }
 
     override fun isAvailable(): Boolean {
         return dataInteractor.isTileSupported() && currentTileUser == userRepository.mainUserId

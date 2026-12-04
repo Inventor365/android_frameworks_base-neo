@@ -956,7 +956,7 @@ public class InternetDialogDelegateLegacy implements
     }
 
     private void setHotspotLayout() {
-        if (!mInternetDetailsContentController.isHotspotAvailable()) {
+        if (!mCanConfigWifi || !mInternetDetailsContentController.isHotspotAvailable()) {
             mHotspotLayout.setVisibility(View.GONE);
             return;
         }

@@ -68,14 +68,7 @@ constructor(
     }
 
     suspend fun handleClick(expandable: Expandable?) {
-        withContext(mainDispatcher) {
-            internetDialogManager.create(
-                aboveStatusBar = true,
-                accessPointController.canConfigMobileData(),
-                accessPointController.canConfigWifi(),
-                expandable,
-            )
-        }
+        handleSecondaryClick(expandable)
     }
 
     suspend fun handleSecondaryClick(expandable: Expandable?) {

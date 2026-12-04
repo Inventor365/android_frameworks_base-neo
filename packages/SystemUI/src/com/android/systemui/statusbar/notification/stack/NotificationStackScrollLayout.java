@@ -494,6 +494,7 @@ public class NotificationStackScrollLayout
     int mStatusBarHeight;
     private int mMinInteractionHeight;
     private final Rect mClipRect = new Rect();
+    private final Rect mEffectiveClipBounds = new Rect();
     private boolean mIsClipped;
     private Rect mRequestedClipBounds;
     private boolean mInHeadsUpPinnedMode;
@@ -2091,10 +2092,39 @@ public class NotificationStackScrollLayout
             if (isFullyHidden()) {
                 setClipBounds(null);
             }
-        } else if (clipped) {
-            setClipBounds(mRequestedClipBounds);
         } else {
-            setClipBounds(null);
+            // Mirror mRoundedClipPath's outer rect into RenderNode clipBounds so HWUI's
+            // DamageAccumulator::computeCurrentClip prevents scrolled notification glass blur
+            // regions from bleeding upward over QS tiles.
+            final boolean useRoundedBounds = mShouldUseRoundedRectClipping
+                    && !mInHeadsUpPinnedMode
+                    && !mHeadsUpAnimatingAway
+                    && !mLaunchingNotification
+                    && mBlurEffect == null
+                    && mRoundedRectClippingRight > mRoundedRectClippingLeft
+                    && mRoundedRectClippingBottom > mRoundedRectClippingTop;
+            if (clipped && useRoundedBounds) {
+                mEffectiveClipBounds.set(
+                        mRoundedRectClippingLeft,
+                        mRoundedRectClippingTop + mRoundedRectClippingYTranslation,
+                        mRoundedRectClippingRight,
+                        mRoundedRectClippingBottom + mRoundedRectClippingYTranslation);
+                if (!mEffectiveClipBounds.intersect(mRequestedClipBounds)) {
+                    mEffectiveClipBounds.setEmpty();
+                }
+                setClipBounds(mEffectiveClipBounds);
+            } else if (clipped) {
+                setClipBounds(mRequestedClipBounds);
+            } else if (useRoundedBounds) {
+                mEffectiveClipBounds.set(
+                        mRoundedRectClippingLeft,
+                        mRoundedRectClippingTop + mRoundedRectClippingYTranslation,
+                        mRoundedRectClippingRight,
+                        mRoundedRectClippingBottom + mRoundedRectClippingYTranslation);
+                setClipBounds(mEffectiveClipBounds);
+            } else {
+                setClipBounds(null);
+            }
         }
 
         setClipToOutline(false);
@@ -6679,6 +6709,7 @@ public class NotificationStackScrollLayout
                     bounds.getLeft(), bounds.getTop(), bounds.getRight(), bounds.getBottom(),
                     mRoundedClipCornerRadii, Path.Direction.CW);
         }
+        updateClipping();
         invalidate();
     }
 
@@ -6720,6 +6751,7 @@ public class NotificationStackScrollLayout
             spewLog("Clearing the blur RenderEffect setup for NotificationStackScrollLayout");
             mBlurEffect = null;
         }
+        updateClipping();
     }
 
     /**
@@ -6768,6 +6800,7 @@ public class NotificationStackScrollLayout
                 mRoundedRectClippingRight,
                 mRoundedRectClippingBottom + mRoundedRectClippingYTranslation,
                 mRoundedClipCornerRadii, Path.Direction.CW);
+        updateClipping();
         if (mShouldUseRoundedRectClipping) {
             invalidate();
         }
@@ -6825,6 +6858,7 @@ public class NotificationStackScrollLayout
         }
         // When launching notifications, we're clipping the children individually instead of in
         // dispatchDraw
+        updateClipping();
         invalidate();
     }
 
@@ -6841,6 +6875,7 @@ public class NotificationStackScrollLayout
         if (clip != mShouldUseRoundedRectClipping) {
             mShouldUseRoundedRectClipping = clip;
             invalidate();
+            updateClipping();
         }
     }
 

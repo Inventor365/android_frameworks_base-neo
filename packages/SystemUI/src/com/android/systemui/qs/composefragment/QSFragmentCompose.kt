@@ -54,6 +54,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -286,6 +287,13 @@ constructor(
             } else {
                 (baseShadeBlurPx * yukiGlass.intensityScale).fastRoundToInt()
             }
+        val qsGlassMode = yukiGlass.effectiveQsMode
+        val useTileGlassClip =
+            yukiGlass.qsTiles &&
+                effectiveShadeBlurPx > 0 &&
+                (qsGlassMode == com.android.internal.util.neoteric.YukiGlassConfig.MODE_FROSTED ||
+                    qsGlassMode == com.android.internal.util.neoteric.YukiGlassConfig.MODE_LIQUID)
+        SideEffect { containerView?.useGlassClipBounds = useTileGlassClip }
         val isGlassVisible = viewModel.isQsVisibleAndAnyShadeExpanded && !viewModel.showingMirror
         val glassAlpha: () -> Float =
             remember(viewModel) {
@@ -605,6 +613,7 @@ constructor(
         visible: Boolean,
         fullWidth: Boolean,
     ) {
+        containerView?.fullWidthClip = fullWidth
         containerView?.clipData =
             visible to
                 NotificationScrimClipParams(
@@ -1263,6 +1272,27 @@ private class FrameLayoutTouchPassthrough(
 
     private val _clipData = MutableStateFlow(false to NotificationScrimClipParams())
 
+    private val renderNodeClipRect = Rect()
+    private var renderNodeClipActive = false
+    private var lastRenderNodeClipRight = -1
+    private var lastRenderNodeClipBottom = -1
+
+    var fullWidthClip: Boolean = false
+        set(value) {
+            if (field != value) {
+                field = value
+                updateRenderNodeClipBounds()
+            }
+        }
+
+    var useGlassClipBounds: Boolean = false
+        set(value) {
+            if (field != value) {
+                field = value
+                updateRenderNodeClipBounds()
+            }
+        }
+
     // [first] is enabled and [second] is the clipping params
     var clipData
         get() = _clipData.value
@@ -1270,6 +1300,7 @@ private class FrameLayoutTouchPassthrough(
             if (_clipData.value != value) {
                 _clipData.value = value
                 dirtyClipData = true
+                updateRenderNodeClipBounds()
                 invalidate()
             }
         }
@@ -1310,6 +1341,48 @@ private class FrameLayoutTouchPassthrough(
         }
     }
 
+    private fun updateRenderNodeClipBounds() {
+        val (enabled, params) = clipData
+        if (useGlassClipBounds && enabled && fullWidthClip && width > 0 && height > 0
+            && params.leftInset == 0 && params.rightInset == 0
+            && params.bottom > params.top
+        ) {
+            // Mirror the notification scrim top into View.clipBounds so HWUI's
+            // DamageAccumulator::computeCurrentClip trims descendant QS tile
+            // BackgroundBlurDrawables on RenderThread at the exact scrim boundary.
+            val clipBottom = (params.top - translationY).toInt().coerceIn(0, height)
+            if (clipBottom < height) {
+                if (!renderNodeClipActive
+                    || lastRenderNodeClipRight != width
+                    || lastRenderNodeClipBottom != clipBottom
+                ) {
+                    renderNodeClipRect.set(0, 0, width, clipBottom)
+                    clipBounds = renderNodeClipRect
+                    renderNodeClipActive = true
+                    lastRenderNodeClipRight = width
+                    lastRenderNodeClipBottom = clipBottom
+                }
+                return
+            }
+        }
+        if (renderNodeClipActive) {
+            clipBounds = null
+            renderNodeClipActive = false
+            lastRenderNodeClipRight = -1
+            lastRenderNodeClipBottom = -1
+        }
+    }
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        updateRenderNodeClipBounds()
+    }
+
+    override fun setTranslationY(translationY: Float) {
+        super.setTranslationY(translationY)
+        updateRenderNodeClipBounds()
+    }
+
     override fun dispatchDraw(canvas: Canvas) {
         if (dirtyClipData) {
             dirtyClipData = false
@@ -1317,12 +1390,6 @@ private class FrameLayoutTouchPassthrough(
         }
         if (!currentClippingPath.isEmpty) {
             canvas.translate(0f, -translationY)
-            if (clipParams.leftInset == 0 && clipParams.rightInset == 0
-                && clipParams.bottom >= height && clipParams.top >= 0) {
-                // Also bound the canvas clip rect so BackgroundBlurDrawable (which reads
-                // canvas.getClipBounds()) trims glass tiles tucked behind the notification scrim.
-                canvas.clipRect(0, 0, width, clipParams.top + clipParams.radius)
-            }
             canvas.clipOutPath(currentClippingPath)
             canvas.translate(0f, translationY)
         }

@@ -176,19 +176,20 @@ fun ContentScope.Tile(
         val yukiBlurPx = LocalYukiShadeBlurRadiusPx.current
         val isDarkTheme = androidx.compose.foundation.isSystemInDarkTheme()
         val qsGlassMode = yukiGlass.effectiveQsMode
+        val isTileActive = uiState.visualState == STATE_ACTIVE
+        val isFullTileActive = isTileActive && !(uiState.handlesToggleClick && !iconOnly)
         val useTileGlass =
             yukiGlass.qsTiles &&
                 yukiBlurPx > 0 &&
+                !isFullTileActive &&
                 (qsGlassMode == com.android.internal.util.neoteric.YukiGlassConfig.MODE_FROSTED ||
                     qsGlassMode == com.android.internal.util.neoteric.YukiGlassConfig.MODE_LIQUID)
-        val isTileActive = uiState.visualState == STATE_ACTIVE
-        val isFullTileActive = isTileActive && !(uiState.handlesToggleClick && !iconOnly)
         val tileMaterial =
             if (useTileGlass) {
                 com.android.internal.util.neoteric.YukiGlassConfig.slabMaterialFor(
                     qsGlassMode,
                     isDarkTheme,
-                    isFullTileActive,
+                    false,
                 )
             } else {
                 com.android.internal.util.neoteric.YukiGlassConfig.MATERIAL_PLAIN_OPTOUT
@@ -201,13 +202,10 @@ fun ContentScope.Tile(
                 val isLiquid =
                     qsGlassMode == com.android.internal.util.neoteric.YukiGlassConfig.MODE_LIQUID
                 val targetBg =
-                    when {
-                        isTileActive && !(uiState.handlesToggleClick && !iconOnly) ->
-                            rawColors.background.copy(alpha = if (isLiquid) 0.62f else 0.56f)
-                        isTileActive ->
-                            rawColors.background.copy(alpha = if (isLiquid) 0.16f else 0.08f)
-                        else ->
-                            rawColors.background.copy(alpha = if (isLiquid) 0.14f else 0.06f)
+                    if (isTileActive) {
+                        rawColors.background.copy(alpha = if (isLiquid) 0.16f else 0.08f)
+                    } else {
+                        rawColors.background.copy(alpha = if (isLiquid) 0.14f else 0.06f)
                     }
                 rawColors.copy(background = targetBg)
             }

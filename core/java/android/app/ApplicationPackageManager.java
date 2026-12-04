@@ -887,7 +887,9 @@ public class ApplicationPackageManager extends PackageManager {
             "com.google.android.feature.EXCHANGE_6_2",
             "com.google.android.feature.DREAMLINER",
             "com.google.android.feature.AER_OPTIMIZED",
-            "com.google.android.feature.ADAPTIVE_CHARGING"
+            "com.google.android.feature.ADAPTIVE_CHARGING",
+            "com.google.android.feature.CONTEXTUAL_SEARCH",
+            "com.google.android.feature.CONTEXTUAL_SEARCH_LIVE_TRANSLATE"
     );
 
     private static final Set<String> FEATURES_TENSOR = Set.of(

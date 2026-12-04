@@ -103,6 +103,26 @@ public final class PixelPropsUtils {
             "com.google.android.UltraCVM",
             "com.google.android.apps.cameralite"
     ));
+    private static final Set<String> SYSTEM_LAUNCHER_PKGS = Set.of(
+            PACKAGE_NEXUS_LAUNCHER,
+            "com.android.launcher3",
+            "com.android.systemui"
+    );
+
+    private static final Set<String> TASK_PERMISSION_BYPASS_PKGS = Set.of(
+            PACKAGE_NEXUS_LAUNCHER,
+            "com.google.android.googlequicksearchbox",
+            "com.google.android.as",
+            "com.android.launcher3",
+            "com.android.systemui"
+    );
+
+    private static final Set<String> BROADCAST_VALIDATION_BYPASS_PKGS = Set.of(
+            PACKAGE_NEXUS_LAUNCHER,
+            "com.google.android.googlequicksearchbox",
+            "com.google.android.as"
+    );
+
 
     private static volatile boolean sIsExcluded;
     private static volatile String sProcessName;
@@ -376,6 +396,80 @@ public final class PixelPropsUtils {
     public static boolean isSupportedPixelDevice() {
         String model = SystemProperties.get("ro.product.model", "").trim();
         return SUPPORTED_PIXEL_PATTERN.matcher(model).matches();
+    }
+
+    private static String getPackageNameForUid(int callingUid) {
+        if (UserHandle.getAppId(callingUid) < Process.FIRST_APPLICATION_UID) {
+            return null;
+        }
+        try {
+            return ActivityThread.getPackageManager().getNameForUid(callingUid);
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private static boolean isGooglePackage(String packageName) {
+        return packageName != null && packageName.startsWith("com.google.");
+    }
+
+    public static boolean isNexusLauncher(Context context) {
+        try {
+            return PACKAGE_NEXUS_LAUNCHER.equals(
+                    context.getPackageManager().getNameForUid(Binder.getCallingUid()));
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    public static boolean isSystemLauncher(Context context) {
+        try {
+            return isSystemLauncherInternal(
+                    context.getPackageManager().getNameForUid(Binder.getCallingUid()));
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    public static boolean isSystemLauncher(int callingUid) {
+        return isSystemLauncherInternal(getPackageNameForUid(callingUid));
+    }
+
+    public static boolean isSystemLauncherInternal(String callerPackage) {
+        return callerPackage != null && SYSTEM_LAUNCHER_PKGS.contains(callerPackage);
+    }
+
+    public static boolean shouldBypassTaskPermission(int callingUid) {
+        final String pkg = getPackageNameForUid(callingUid);
+        return pkg != null && TASK_PERMISSION_BYPASS_PKGS.contains(pkg);
+    }
+
+    public static boolean shouldBypassManageActivityTaskPermission(Context context) {
+        final int callingUid = Binder.getCallingUid();
+        if (isSystemLauncher(callingUid)) {
+            return true;
+        }
+        try {
+            return isGooglePackage(context.getPackageManager().getNameForUid(callingUid));
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    public static boolean shouldBypassMonitorInputPermission(Context context) {
+        final int callingUid = Binder.getCallingUid();
+        if (shouldBypassTaskPermission(callingUid)) {
+            return true;
+        }
+        try {
+            return isGooglePackage(context.getPackageManager().getNameForUid(callingUid));
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    public static boolean shouldBypassBroadcastReceiverValidation(String packageName) {
+        return packageName != null && BROADCAST_VALIDATION_BYPASS_PKGS.contains(packageName);
     }
 
     public static void dlog(String msg) {

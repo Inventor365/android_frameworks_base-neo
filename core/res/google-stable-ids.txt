@@ -1,0 +1,17 @@
+android:string/config_defaultContextualSearchEnabled = 0x01040273
+android:string/config_defaultContextualSearchKey = 0x01040274
+android:string/config_defaultContextualSearchLegacyEnabled = 0x01040275
+android:string/config_defaultContextualSearchPackageName = 0x01040276
+android:dimen/config_displayWhiteBalanceBrightnessFilterIntercept = 0x0105010e
+android:dimen/input_method_navigation_bar_height = 0x01050213
+android:color/materialColorOnSecondaryContainer = 0x010602c7
+android:color/materialColorOnSurfaceVariant = 0x010602cb
+android:color/materialColorSecondaryContainer = 0x010602df
+android:color/materialColorSurfaceContainer = 0x010602e6
+android:integer/config_displayWhiteBalanceBrightnessFilterHorizon = 0x010e008a
+android:bool/config_canInternalDisplayHostDesktops = 0x0111006e
+android:bool/config_enableAppLaunchBlur = 0x0111017c
+android:bool/config_enterDesktopByDefaultOnFreeformDisplay = 0x011101c5
+android:bool/config_isDesktopModeDevOptionSupported = 0x011101f2
+android:bool/config_isDesktopModeSupported = 0x011101f3
+android:bool/config_searchAllEntrypointsEnabledDefault = 0x01110263

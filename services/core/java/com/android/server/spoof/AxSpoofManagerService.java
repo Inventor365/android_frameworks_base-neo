@@ -25,6 +25,7 @@ import android.content.ContentResolver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.content.pm.PackageManager;
 import android.database.ContentObserver;
 import android.net.Uri;
 import android.os.Binder;
@@ -93,9 +94,7 @@ public final class AxSpoofManagerService extends SystemService {
     private static final String PHOTOS_PACKAGE = "com.google.android.apps.photos";
     private static final String[] GMS_FAMILY = {
             VENDING_PACKAGE,
-            "com.google.android.gms.unstable",
             "com.google.android.gms",
-            "com.google.android.gms.persistent",
             "com.google.android.rkpdapp",
             "com.google.android.gsf",
             "com.google.android.contactkeys",
@@ -133,6 +132,7 @@ public final class AxSpoofManagerService extends SystemService {
 
     private ContentObserver mObserver;
     private BroadcastReceiver mPackageAddedReceiver;
+    private ContentObserver mProvisioningObserver;
     private TaskStackListener mTaskListener;
     private int mBootstrapRetries;
     private volatile boolean mReady;
@@ -207,7 +207,8 @@ public final class AxSpoofManagerService extends SystemService {
             syncPifStaging();
             scheduleFirstRefresh();
         } else {
-            Slog.i(TAG, "Spoofing deferred until Setup Wizard completes and Settings is opened");
+            Slog.i(TAG, "Spoofing deferred until Setup Wizard completes");
+            registerProvisioningWatcher();
             registerSettingsWatcher();
         }
 
@@ -254,6 +255,11 @@ public final class AxSpoofManagerService extends SystemService {
                     restartPhotos();
                 } else if (Settings.Secure.SPOOF_TRICKYSTORE_KEYBOX.equals(key)) {
                     seedDefaultTargetsIfUnset();
+                    TrickyStoreService.getInstance().initialize();
+                    killGmsFamily(false);
+                } else if (Settings.Secure.SPOOF_TRICKYSTORE_PATCH.equals(key)) {
+                    TrickyStoreService.getInstance().initialize();
+                    killGmsFamily(false);
                 }
             }
         };
@@ -283,6 +289,37 @@ public final class AxSpoofManagerService extends SystemService {
         filter.addDataScheme("package");
         getContext().registerReceiverAsUser(
                 mPackageAddedReceiver, UserHandle.ALL, filter, null, mHandler);
+    }
+
+    private void registerProvisioningWatcher() {
+        if (mProvisioningObserver != null) return;
+        mProvisioningObserver = new ContentObserver(mHandler) {
+            @Override
+            public void onChange(boolean selfChange) {
+                if (!mActivated && isDeviceProvisioned()) enableSpoofing();
+            }
+        };
+        mResolver.registerContentObserver(
+                Settings.Global.getUriFor(Settings.Global.DEVICE_PROVISIONED),
+                false, mProvisioningObserver);
+        mResolver.registerContentObserver(
+                Settings.Secure.getUriFor(Settings.Secure.USER_SETUP_COMPLETE),
+                false, mProvisioningObserver, UserHandle.USER_SYSTEM);
+        if (!mActivated && isDeviceProvisioned()) {
+            mHandler.post(() -> {
+                if (!mActivated && isDeviceProvisioned()) enableSpoofing();
+            });
+        }
+    }
+
+    private void unregisterProvisioningWatcher() {
+        if (mProvisioningObserver == null) return;
+        try {
+            mResolver.unregisterContentObserver(mProvisioningObserver);
+        } catch (Exception e) {
+            Slog.w(TAG, "Failed to unregister provisioning watcher", e);
+        }
+        mProvisioningObserver = null;
     }
 
     private void registerSettingsWatcher() {
@@ -322,8 +359,9 @@ public final class AxSpoofManagerService extends SystemService {
         if (mActivated) return;
         mActivated = true;
         Settings.Secure.putIntForUser(mResolver, ACTIVATED_KEY, 1, UserHandle.USER_SYSTEM);
+        unregisterProvisioningWatcher();
         unregisterSettingsWatcher();
-        Slog.i(TAG, "Settings opened after setup, enabling spoofing");
+        Slog.i(TAG, "Setup Wizard completed, enabling spoofing");
         maybeSeedDefaultPif();
         seedDefaultTargetsIfUnset();
         PlayIntegritySpoofService.getInstance().loadConfig();
@@ -708,6 +746,24 @@ public final class AxSpoofManagerService extends SystemService {
             }
         } catch (Throwable t) {
             Slog.w(TAG, "Failed to restart GMS family", t);
+        }
+        clearVendingCache();
+    }
+
+    /**
+     * Drops Play Store's ephemeral disk cache (Volley HTTP cache and
+     * gmscompliance.pb) without touching user data or login state, so a stale
+     * pre-keybox / pre-activation "Device is not certified" response cannot
+     * linger after spoofing or Duck RKP activates.
+     */
+    private void clearVendingCache() {
+        try {
+            PackageManager pm = getContext().getPackageManager();
+            if (pm != null) {
+                pm.deleteApplicationCacheFilesAsUser(VENDING_PACKAGE, mUserId, null);
+            }
+        } catch (Throwable t) {
+            Slog.w(TAG, "Failed to clear Play Store cache", t);
         }
     }
 
